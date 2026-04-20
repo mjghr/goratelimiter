@@ -13,6 +13,8 @@ func NewRedisClient(url string) (*redis.Client, error) {
 	}
 
 	redisClient := redis.NewClient(options)
-	redisClient.Ping(context.Background())
-	return redisClient, err
+	if err := redisClient.Ping(context.Background()).Err(); err != nil {
+		return nil, err
+	}
+	return redisClient, nil
 }

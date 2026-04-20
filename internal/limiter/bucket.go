@@ -13,13 +13,12 @@ type TokenBucket struct {
 	mu         sync.Mutex
 }
 
-func NewTokenBucket(capacity float64, lastRefill float64) *TokenBucket {
+func NewTokenBucket(capacity, refillRate float64) *TokenBucket {
 	return &TokenBucket{
 		capacity:   capacity,
 		tokens:     capacity,
+		refillRate: refillRate,
 		lastRefill: time.Now(),
-		refillRate: 0.01,
-		mu:         sync.Mutex{},
 	}
 }
 
