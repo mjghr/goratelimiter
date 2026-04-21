@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratelimiter
+  labels:
+    app: ratelimiter
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: ratelimiter
+  template:
+    metadata:
+      labels:
+        app: ratelimiter
+    spec:
+      containers:
+        - name: ratelimiter
+          image: ratelimiter:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: REDIS_URL
+              value: redis://redis:6379
+            - name: RATE_CAPACITY
+              value: "10"
+            - name: RATE_REFILL_RATE
+              value: "1"
+            - name: RATE_TTL
+              value: "24h"
+            - name: PORT
+              value: "8080"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
