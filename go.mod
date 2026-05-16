@@ -1,4 +1,4 @@
-module github.com/gh/SystemD/RateLimiter
+module github.com/mjghr/goratelimiter
 
 go 1.25.7
 
