@@ -25,4 +25,11 @@ end
 redis.call("HSET", key, "tokens", tokens, "last_refill", now)
 redis.call("PEXPIRE", key, ttl)
 
-return {allowed, math.floor(tokens)}
+-- retry_after_ms: milliseconds until the bucket has at least 1 token.
+-- Zero when the request was allowed.
+local retry_after_ms = 0
+if allowed == 0 then
+    retry_after_ms = math.ceil((1 - tokens) / rate * 1000)
+end
+
+return {allowed, math.floor(tokens), retry_after_ms}
