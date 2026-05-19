@@ -4,22 +4,23 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/gh/SystemD/RateLimiter/internal/config"
-	handler "github.com/gh/SystemD/RateLimiter/internal/http"
-	"github.com/gh/SystemD/RateLimiter/internal/limiter"
-	"github.com/gh/SystemD/RateLimiter/internal/storage"
+	"github.com/mjghr/goratelimiter/internal/config"
+	handler "github.com/mjghr/goratelimiter/internal/http"
+	"github.com/mjghr/goratelimiter/pkg/ratelimiter"
 )
 
 func main() {
 	cfg := config.Load()
 
-	redisClient, err := storage.NewRedisClient(cfg.RedisURL)
+	l, err := ratelimiter.New(cfg.RedisURL, ratelimiter.Options{
+		Capacity:   cfg.Capacity,
+		RefillRate: cfg.RefillRate,
+		TTL:        cfg.TTL,
+	})
 	if err != nil {
 		log.Fatalf("redis: %v", err)
 	}
 
-	store := storage.NewRedisStore(redisClient)
-	l := limiter.NewLimiter(store, cfg.Capacity, cfg.RefillRate, cfg.TTL)
 	router := handler.NewRouter(l)
 
 	log.Printf("listening on :%s", cfg.Port)
