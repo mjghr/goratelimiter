@@ -1,8 +1,14 @@
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/mjghr/goratelimiter/internal/config"
 	handler "github.com/mjghr/goratelimiter/internal/http"
@@ -10,21 +16,47 @@ import (
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
 	cfg := config.Load()
 
 	l, err := ratelimiter.New(cfg.RedisURL, ratelimiter.Options{
 		Capacity:   cfg.Capacity,
 		RefillRate: cfg.RefillRate,
 		TTL:        cfg.TTL,
+		Logger:     logger,
 	})
 	if err != nil {
-		log.Fatalf("redis: %v", err)
+		logger.Error("failed to connect to Redis", "err", err)
+		os.Exit(1)
 	}
 
-	router := handler.NewRouter(l)
-
-	log.Printf("listening on :%s", cfg.Port)
-	if err := http.ListenAndServe(":"+cfg.Port, router); err != nil {
-		log.Fatalf("server: %v", err)
+	srv := &http.Server{
+		Addr:    ":" + cfg.Port,
+		Handler: handler.NewRouter(l),
 	}
+
+	// Start server in background.
+	go func() {
+		logger.Info("server starting", "addr", srv.Addr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server error", "err", err)
+			os.Exit(1)
+		}
+	}()
+
+	// Block until SIGINT or SIGTERM.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	logger.Info("shutting down, draining in-flight requests")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Error("shutdown error", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("server stopped")
 }
