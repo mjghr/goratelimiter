@@ -1,18 +1,16 @@
 # goratelimiter
 
-A distributed HTTP rate limiter written in Go, using the token bucket algorithm backed by Redis.
+A distributed HTTP rate limiter written in Go, backed by Redis. Supports multiple rate-limiting strategies and is designed to be used as a library in any Go HTTP service.
 
-## How it works
+## Response headers
 
-Each client is identified by a key (IP address by default, or any dimension you choose). A Redis hash stores `tokens` and `last_refill` for each client. An atomic Lua script computes token refill and consumption on every request, ensuring no race conditions across multiple service instances.
+All responses include:
 
-Responses include standard rate-limit headers:
-
-| Header | Meaning |
-| --- | --- |
-| `X-RateLimit-Remaining` | Tokens left after this request |
-| `Retry-After` | Seconds until the next token is available (only on 429) |
-| `X-RateLimit-Reset` | Same as `Retry-After` (seconds until reset) |
+| Header | Present on | Meaning |
+| --- | --- | --- |
+| `X-RateLimit-Remaining` | Every response | Requests remaining in this window / tokens left |
+| `Retry-After` | 429 only | Seconds until the client may retry |
+| `X-RateLimit-Reset` | 429 only | Same value as `Retry-After` |
 
 ## Configuration (standalone server)
 
@@ -24,78 +22,113 @@ Responses include standard rate-limit headers:
 | `RATE_TTL` | `24h` | Bucket expiry (Go duration string) |
 | `PORT` | `8080` | HTTP listen port |
 
-## Using as a library in another Go project
+## Using as a library
 
-### 1. Install
+### Install
 
 ```bash
 go get github.com/mjghr/goratelimiter
 ```
 
-### 2. Wire it up
+### Quick start — token bucket (default)
 
 ```go
-import (
-    "net/http"
-    "time"
+import "github.com/mjghr/goratelimiter/pkg/ratelimiter"
 
-    "github.com/mjghr/goratelimiter/pkg/ratelimiter"
-)
-
-func main() {
-    limiter, err := ratelimiter.New("redis://localhost:6379", ratelimiter.Options{
-        Capacity:   10,
-        RefillRate: 2,
-        TTL:        24 * time.Hour,
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-
-    mux := http.NewServeMux()
-    mux.Handle("/api/", ratelimiter.Middleware(limiter)(myHandler))
-    http.ListenAndServe(":8080", mux)
+limiter, err := ratelimiter.New("redis://localhost:6379", ratelimiter.Options{
+    Capacity:   10,           // burst size
+    RefillRate: 2,            // sustained requests/sec
+    TTL:        24 * time.Hour,
+})
+if err != nil {
+    log.Fatal(err)
 }
+
+mux.Handle("/api/", ratelimiter.Middleware(limiter)(myHandler))
 ```
 
-Already have a Redis client? Use `NewWithClient` instead:
+Already have a Redis client?
 
 ```go
-limiter, err := ratelimiter.NewWithClient(existingRedisClient, ratelimiter.Options{...})
+limiter, err := ratelimiter.NewWithClient(redisClient, ratelimiter.Options{...})
 ```
 
-### 3. Options explained
+### Strategies
+
+goratelimiter ships two strategies. Pick based on your use case.
+
+| Strategy | Redis ops | Best for | Weakness |
+| --- | --- | --- | --- |
+| **Token bucket** (default) | 1 Lua script (HMGET + HSET) | Smooth traffic, burst tolerance | Slightly more complex state |
+| **Fixed window** | 1 Lua script (INCR) | Hard quotas (1000 req/hour) | Clients can double the rate at window boundaries |
+
+#### Token bucket
+
+Tokens refill continuously at `RefillRate` per second up to `Capacity`. A client that has been idle accumulates tokens and can burst up to `Capacity` before being throttled.
+
+```go
+// Created automatically by New / NewWithClient.
+// Use NewTokenBucketStrategy directly for full control:
+strategy := ratelimiter.NewTokenBucketStrategy(redisClient, 10, 2, 24*time.Hour)
+limiter := ratelimiter.NewWithStrategy(strategy, opts)
+```
+
+#### Fixed window
+
+Counts requests in discrete time buckets. Once the count exceeds `Limit` the client is denied until the window rolls over.
+
+```go
+strategy, err := ratelimiter.NewFixedWindowStrategy(redisClient, ratelimiter.FixedWindowOptions{
+    Limit:  1000,          // max requests per window
+    Window: time.Hour,     // window duration
+})
+if err != nil {
+    log.Fatal(err)
+}
+limiter := ratelimiter.NewWithStrategy(strategy, ratelimiter.Options{
+    FailOpen: true,
+    Logger:   slog.Default(),
+})
+
+mux.Handle("/api/", ratelimiter.Middleware(limiter)(myHandler))
+```
+
+### Options
+
+`Options` controls the Limiter's cross-cutting behaviour and applies to all strategies.
 
 | Field | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `Capacity` | `float64` | `10` | Bucket size — how many requests a new client can fire in a burst before being throttled. |
-| `RefillRate` | `float64` | `1` | Tokens added per second. A value of `2` means two requests per second in steady state. |
-| `TTL` | `time.Duration` | `24h` | How long Redis keeps an idle bucket. Resets on every request. |
+| `Capacity` | `float64` | `10` | *(Token bucket only)* Bucket size — burst limit for new clients. |
+| `RefillRate` | `float64` | `1` | *(Token bucket only)* Tokens added per second; sustained request rate. |
+| `TTL` | `time.Duration` | `24h` | *(Token bucket only)* How long Redis keeps an idle bucket. |
 | `KeyFn` | `func(*http.Request) string` | client IP | How to identify a client. Override to rate-limit by API key, user ID, etc. |
-| `FailOpen` | `bool` | `false` | What to do when Redis is down. `true` = allow all requests (availability over safety). `false` = return 503 (safety over availability). |
-| `Logger` | `*slog.Logger` | `nil` | Structured log line per request with key, decision, remaining tokens, and retry-after. `nil` disables per-request logging. |
+| `FailOpen` | `bool` | `false` | Redis down: `true` = allow all (availability first), `false` = return 503 (safety first). |
+| `Logger` | `*slog.Logger` | `nil` | Per-request structured log line with key, allowed, remaining, retry-after. |
 
 Example — rate-limit by API key with fail-open and logging:
 
 ```go
 ratelimiter.Options{
-    Capacity:   100,
-    RefillRate: 10,
-    FailOpen:   true,
-    Logger:     slog.Default(),
+    FailOpen: true,
+    Logger:   slog.Default(),
     KeyFn: func(r *http.Request) string {
         return "key:" + r.Header.Get("X-API-Key")
     },
 }
 ```
 
-### 4. Response headers set automatically
+### Custom strategy
 
-| Header | Present on | Meaning |
-| --- | --- | --- |
-| `X-RateLimit-Remaining` | Every response | Tokens left after this request |
-| `Retry-After` | 429 only | Seconds until the bucket refills enough for 1 request |
-| `X-RateLimit-Reset` | 429 only | Same value as `Retry-After` |
+Implement the `Strategy` interface to plug in your own algorithm:
+
+```go
+type Strategy interface {
+    Allow(ctx context.Context, key string) (ratelimiter.Result, error)
+}
+
+limiter := ratelimiter.NewWithStrategy(myStrategy, opts)
+```
 
 ## Running locally
 
@@ -111,12 +144,12 @@ curl http://localhost:8080/api/hello
 go test ./...
 ```
 
-Integration tests use [miniredis](https://github.com/alicebob/miniredis) and run without a real Redis instance.
+Integration tests use [miniredis](https://github.com/alicebob/miniredis) — no real Redis needed.
 
 ## Benchmarks
 
 ```bash
-go test ./pkg/ratelimiter/... -bench=. -benchmem
+go test ./pkg/ratelimiter/... -bench=. -benchmem -run=^$
 ```
 
 ## Load test
@@ -137,8 +170,10 @@ k6 run scripts/loadtest-k6.js
 
 ```text
 HTTP request
-    └── Middleware (extracts client key via KeyFn)
-            └── Redis Lua script (atomic token bucket)
+    └── Middleware (KeyFn extracts client key)
+            └── Limiter.Allow
+                    ├── Strategy.Allow (token bucket / fixed window / custom)
+                    │       └── Redis Lua script (atomic)
                     ├── allow  → 200 + X-RateLimit-Remaining
                     ├── deny   → 429 + Retry-After + X-RateLimit-Reset
                     └── error  → 503 (fail-closed) or 200 (fail-open)
