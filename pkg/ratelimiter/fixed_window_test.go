@@ -74,8 +74,12 @@ func TestFixedWindow_WindowReset(t *testing.T) {
 	s.nowFn = func() time.Time { return epoch }
 
 	// Drain the window.
-	s.Allow(context.Background(), "key")
-	s.Allow(context.Background(), "key")
+	if _, err := s.Allow(context.Background(), "key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Allow(context.Background(), "key"); err != nil {
+		t.Fatal(err)
+	}
 
 	r, _ := s.Allow(context.Background(), "key")
 	if r.Allowed {
@@ -98,8 +102,12 @@ func TestFixedWindow_IsolatedClients(t *testing.T) {
 	s, _ := newFWStrategy(t, FixedWindowOptions{Limit: 2, Window: time.Minute})
 
 	// Drain client A.
-	s.Allow(context.Background(), "a")
-	s.Allow(context.Background(), "a")
+	if _, err := s.Allow(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Allow(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
 
 	// client A is denied.
 	r, _ := s.Allow(context.Background(), "a")
