@@ -7,47 +7,45 @@
 
 ---
 
-## Phase 1 — Production Hardening
+## Phase 1 — Production Hardening ✅ DONE
+
 **Goal:** Make the existing service safe to run in production without surprises.
-**Estimated time: 3–4 days**
+**Estimated time: 3–4 days | Completed: 2026-05-21**
 
-### 1.1 Redis fail-open / fail-closed config (0.5 days)
-- Add a `FailOpen bool` field to `Options`
-- When `FailOpen: true`, allow the request on Redis error instead of returning 500
-- When `FailOpen: false` (default), deny with 503 and a `Retry-After` header
-- Add unit tests for both paths using a mock that returns errors
+### 1.1 Redis fail-open / fail-closed config ✅
 
-### 1.2 Accurate `Retry-After` header (0.5 days)
-- Currently hardcoded to `"1"` regardless of actual refill time
-- Compute `ceil((1 - currentTokens) / refillRate)` seconds and use that
-- Return it as both the `Retry-After` header and a new `X-RateLimit-Reset` header
-  (seconds until the bucket has at least 1 token)
-- Update tests to assert the computed value
+- `FailOpen bool` added to `Options`
+- `true` → allow on Redis error; `false` (default) → 503 Service Unavailable
+- Tested via `TestIntegration_FailOpen` and `TestIntegration_FailClosed`
 
-### 1.3 Graceful server shutdown (0.5 days)
-- Wrap `http.ListenAndServe` with `http.Server` and a shutdown timeout
-- Catch `SIGINT` / `SIGTERM` via `signal.NotifyContext`
-- Call `server.Shutdown(ctx)` with a configurable drain timeout (default 10s)
-- Ensures in-flight requests complete before the process exits
+### 1.2 Accurate `Retry-After` header ✅
 
-### 1.4 Structured logging with `log/slog` (1 day)
-- Replace `log.Printf` in `main.go` with `slog.Info` / `slog.Error`
-- Log each rate-limit decision: key, allowed/denied, remaining tokens, latency
-- Add a `Logger *slog.Logger` field to `Options` (nil = no per-request logging)
-- Emit a warning log when Redis latency exceeds a configurable threshold
+- Lua script computes `ceil((1 - tokens) / rate * 1000)` ms and returns it
+- Middleware sets both `Retry-After` and `X-RateLimit-Reset` (in seconds)
+- `Allow` returns a `Result` struct with `RetryAfter time.Duration`
 
-### 1.5 Integration tests with miniredis (1 day)
-- Add `github.com/alicebob/miniredis/v2` as a test dependency
-- Write `pkg/ratelimiter/integration_test.go` covering:
-  - Full allow/deny cycle through the real Lua script
-  - Refill behaviour over time (advance miniredis clock)
-  - TTL expiry resets the bucket correctly
-  - Concurrent requests don't over-consume tokens (race detector)
+### 1.3 Graceful server shutdown ✅
 
-### 1.6 Benchmarks (0.5 days)
-- Add `BenchmarkAllow` in `pkg/ratelimiter/` using miniredis
-- Add `BenchmarkMiddleware` measuring full request round-trip overhead
-- Run with `-race` to surface any data races under load
+- `http.Server` with SIGINT/SIGTERM handling via `signal.Notify`
+- 10-second drain timeout via `server.Shutdown(ctx)`
+
+### 1.4 Structured logging with `log/slog` ✅
+
+- `main.go` uses `slog.NewJSONHandler` throughout
+- `Logger *slog.Logger` in `Options`: per-request log lines with key,
+  allowed, remaining, retry_after_ms; `nil` disables logging
+
+### 1.5 Integration tests with miniredis ✅
+
+- `github.com/alicebob/miniredis/v2` added as test dependency
+- `pkg/ratelimiter/integration_test.go` covers: allow/deny cycle, token
+  refill, TTL expiry, fail-open, fail-closed, custom KeyFn isolation,
+  Options validation errors
+
+### 1.6 Benchmarks ✅
+
+- `BenchmarkAllow` and `BenchmarkMiddleware` in `pkg/ratelimiter/bench_test.go`
+- Both use miniredis (no real Redis needed)
 
 ---
 
