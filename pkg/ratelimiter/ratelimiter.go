@@ -5,7 +5,6 @@ package ratelimiter
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"log/slog"
 	"math"
@@ -18,43 +17,35 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-//go:embed redis.lua
-var luaScript string
-
-// Options configure the token bucket behaviour.
+// Options configure the Limiter's cross-cutting behaviour.
+// Capacity, RefillRate, and TTL are only used by the default
+// TokenBucketStrategy created by New and NewWithClient.
+// When using NewWithStrategy, only KeyFn, FailOpen, and Logger apply.
 type Options struct {
 	// Capacity is the maximum number of tokens a bucket can hold.
-	// This is also the number of requests a brand-new client can make
-	// before being throttled.
 	// Default: 10.
 	Capacity float64
 
 	// RefillRate is how many tokens are added to the bucket every second.
-	// A rate of 1 means one request per second is sustained indefinitely.
-	// A rate of 5 means five requests per second in steady state.
 	// Default: 1.
 	RefillRate float64
 
-	// TTL controls how long an idle bucket stays in Redis before being
-	// deleted. The timer resets on every request.
+	// TTL controls how long an idle bucket stays in Redis before being deleted.
 	// Default: 24h.
 	TTL time.Duration
 
-	// KeyFn extracts the rate-limit key from a request. By default the
-	// client's IP address is used. Override this to rate-limit by API key,
-	// user ID, or any other dimension.
+	// KeyFn extracts the rate-limit key from a request.
 	// Default: first IP in X-Forwarded-For, or RemoteAddr.
 	KeyFn func(r *http.Request) string
 
-	// FailOpen controls behaviour when Redis is unavailable.
-	// true  → allow the request and serve normally (availability over safety).
-	// false → deny with 503 Service Unavailable (safety over availability).
+	// FailOpen controls behaviour when the Strategy returns an error.
+	// true  → allow the request (availability over safety).
+	// false → respond 503 Service Unavailable (safety over availability).
 	// Default: false.
 	FailOpen bool
 
-	// Logger receives one structured log line per request with key, decision,
-	// remaining tokens, and retry-after. Nil disables per-request logging.
-	// Default: nil.
+	// Logger receives one structured log line per request.
+	// Nil disables per-request logging.
 	Logger *slog.Logger
 }
 
@@ -75,7 +66,7 @@ func (o *Options) withDefaults() Options {
 	return out
 }
 
-func (o *Options) validate() error {
+func (o *Options) validateTokenBucket() error {
 	if o.Capacity <= 0 {
 		return fmt.Errorf("ratelimiter: Capacity must be > 0, got %v", o.Capacity)
 	}
@@ -93,8 +84,7 @@ type Result struct {
 	// Allowed is true when the request should proceed.
 	Allowed bool
 
-	// Remaining is the number of whole tokens left in the bucket after
-	// this request. Zero when denied.
+	// Remaining is the number of whole tokens left after this request.
 	Remaining int
 
 	// RetryAfter is how long the client must wait before the bucket will
@@ -102,16 +92,16 @@ type Result struct {
 	RetryAfter time.Duration
 }
 
-// Limiter is a Redis-backed rate limiter. Create one with New or NewWithClient.
+// Limiter wraps a Strategy with cross-cutting concerns:
+// key extraction, fail-open/closed error handling, and structured logging.
+// Create one with New, NewWithClient, or NewWithStrategy.
 type Limiter struct {
-	client *redis.Client
-	script *redis.Script
-	opts   Options
+	strategy Strategy
+	opts     Options
 }
 
-// New creates a Limiter by connecting to Redis at the given URL.
-// Returns an error if the URL is invalid, the options are invalid,
-// or Redis is unreachable.
+// New creates a Limiter backed by a TokenBucketStrategy, connecting to
+// Redis at the given URL.
 //
 // Example URL: "redis://localhost:6379" or "redis://:password@host:6379/0"
 func New(redisURL string, opts Options) (*Limiter, error) {
@@ -126,54 +116,45 @@ func New(redisURL string, opts Options) (*Limiter, error) {
 	return NewWithClient(client, opts)
 }
 
-// NewWithClient creates a Limiter using an existing Redis client.
-// Use this when your application already manages a Redis connection pool.
+// NewWithClient creates a Limiter backed by a TokenBucketStrategy using
+// an existing Redis client.
 func NewWithClient(client *redis.Client, opts Options) (*Limiter, error) {
 	filled := opts.withDefaults()
-	if err := filled.validate(); err != nil {
+	if err := filled.validateTokenBucket(); err != nil {
 		return nil, err
 	}
-	return &Limiter{
-		client: client,
-		script: redis.NewScript(luaScript),
-		opts:   filled,
-	}, nil
+	strategy := NewTokenBucketStrategy(client, filled.Capacity, filled.RefillRate, filled.TTL)
+	return &Limiter{strategy: strategy, opts: filled}, nil
+}
+
+// NewWithStrategy creates a Limiter using a custom Strategy.
+// Capacity, RefillRate, and TTL in opts are ignored; KeyFn, FailOpen,
+// and Logger still apply.
+func NewWithStrategy(strategy Strategy, opts Options) *Limiter {
+	filled := opts.withDefaults()
+	return &Limiter{strategy: strategy, opts: filled}
 }
 
 // Allow checks whether the client identified by key should be allowed.
-// On Redis error the behaviour is controlled by Options.FailOpen.
+// On Strategy error the behaviour is controlled by Options.FailOpen.
 func (l *Limiter) Allow(ctx context.Context, key string) (Result, error) {
-	now := time.Now().UnixMilli()
-	res, err := l.script.Run(
-		ctx, l.client, []string{key},
-		l.opts.Capacity, l.opts.RefillRate, now, l.opts.TTL.Milliseconds(),
-	).Slice()
+	result, err := l.strategy.Allow(ctx, key)
 	if err != nil {
 		if l.opts.FailOpen {
 			if l.opts.Logger != nil {
-				l.opts.Logger.Error("redis error, failing open", "key", key, "err", err)
+				l.opts.Logger.Error("strategy error, failing open", "key", key, "err", err)
 			}
 			return Result{Allowed: true, Remaining: int(l.opts.Capacity)}, nil
 		}
 		return Result{}, err
 	}
 
-	allowed := res[0].(int64) == 1
-	remaining := int(res[1].(int64))
-	retryAfterMs := res[2].(int64)
-
-	result := Result{
-		Allowed:    allowed,
-		Remaining:  remaining,
-		RetryAfter: time.Duration(retryAfterMs) * time.Millisecond,
-	}
-
 	if l.opts.Logger != nil {
 		l.opts.Logger.Info("rate limit",
 			"key", key,
-			"allowed", allowed,
-			"remaining", remaining,
-			"retry_after_ms", retryAfterMs,
+			"allowed", result.Allowed,
+			"remaining", result.Remaining,
+			"retry_after_ms", result.RetryAfter.Milliseconds(),
 		)
 	}
 
@@ -182,13 +163,9 @@ func (l *Limiter) Allow(ctx context.Context, key string) (Result, error) {
 
 // Middleware returns an HTTP middleware that enforces the rate limit.
 //
-// Allowed requests pass through unchanged with X-RateLimit-Remaining set.
-// Denied requests receive 429 Too Many Requests with:
-//   - Retry-After: seconds until the next token is available
-//   - X-RateLimit-Reset: same value, in seconds
-//   - X-RateLimit-Remaining: 0
-//
-// On Redis error the response is 503 Service Unavailable unless FailOpen is true.
+// Allowed requests pass through with X-RateLimit-Remaining set.
+// Denied requests receive 429 with Retry-After and X-RateLimit-Reset.
+// Strategy errors receive 503 unless FailOpen is true.
 func Middleware(l *Limiter) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
