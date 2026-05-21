@@ -130,7 +130,9 @@ func TestFixedWindow_RetryAfterBoundary(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 3, 0, time.UTC)
 	s.nowFn = func() time.Time { return base }
 
-	s.Allow(context.Background(), "k") // consume the only token
+	if _, err := s.Allow(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
 
 	r, _ := s.Allow(context.Background(), "k")
 	// Retry-after should be ~7 seconds (time until window end).
