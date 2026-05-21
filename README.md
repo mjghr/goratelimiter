@@ -1,5 +1,6 @@
 # goratelimiter
 
+[![CI](https://github.com/mjghr/goratelimiter/actions/workflows/ci.yml/badge.svg)](https://github.com/mjghr/goratelimiter/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/mjghr/goratelimiter.svg)](https://pkg.go.dev/github.com/mjghr/goratelimiter/pkg/ratelimiter)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
