@@ -1,5 +1,8 @@
 # goratelimiter
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/mjghr/goratelimiter.svg)](https://pkg.go.dev/github.com/mjghr/goratelimiter/pkg/ratelimiter)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A distributed HTTP rate limiter written in Go, backed by Redis. Supports multiple rate-limiting strategies and is designed to be used as a library in any Go HTTP service.
 
 ## Response headers
