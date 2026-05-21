@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestNowMillis_IncreasesOverTime(t *testing.T) {
+func TestNowMillis_WithinExpectedBounds(t *testing.T) {
 	start := time.Now().UnixMilli()
 	got := NowMillis()
 	end := time.Now().UnixMilli()
