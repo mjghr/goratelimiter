@@ -61,17 +61,17 @@ func TestRedisStore_GetBucket_ParseErrors(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	store := NewRedisStore(client)
 
-	if err := client.HSet(context.Background(), "bad:tokens", "tokens", "x", "last_refill", "10").Err(); err != nil {
+	if err := client.HSet(context.Background(), "bucket:invalid_tokens", "tokens", "x", "last_refill", "10").Err(); err != nil {
 		t.Fatalf("seed failed: %v", err)
 	}
-	if _, _, err := store.GetBucket(context.Background(), "bad:tokens"); err == nil {
+	if _, _, err := store.GetBucket(context.Background(), "bucket:invalid_tokens"); err == nil {
 		t.Fatal("expected parse error for tokens")
 	}
 
-	if err := client.HSet(context.Background(), "bad:last", "tokens", "1", "last_refill", "x").Err(); err != nil {
+	if err := client.HSet(context.Background(), "bucket:invalid_refill", "tokens", "1", "last_refill", "x").Err(); err != nil {
 		t.Fatalf("seed failed: %v", err)
 	}
-	if _, _, err := store.GetBucket(context.Background(), "bad:last"); err == nil {
+	if _, _, err := store.GetBucket(context.Background(), "bucket:invalid_refill"); err == nil {
 		t.Fatal("expected parse error for last_refill")
 	}
 }
